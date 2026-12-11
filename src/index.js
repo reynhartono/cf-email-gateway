@@ -1,9 +1,10 @@
 /**
- * Cloudflare Email + HTTP Worker — Phase 1 inbound + Phase 2a compose
+ * Cloudflare Email + HTTP Worker — Phase 1 inbound + Phase 2a compose + operator UI
  */
 
 import { handleInbound } from "./pipeline.js";
 import { handleCompose } from "./compose.js";
+import { handleConsole } from "./ui_console.js";
 import { hasRoutingYaml, loadConfig } from "./load_config.js";
 
 /**
@@ -59,6 +60,21 @@ export default {
         service: env.SERVICE_NAME || "cf-email-gateway",
         routing_ok,
       });
+    }
+
+    // Operator console (CF Access on /ui* at edge). Needs DB + ARCHIVE.
+    // Routed before routing-config gate so the console works even if compose
+    // config is broken (still needs live D1/R2 bindings).
+    if (
+      url.pathname === "/ui" ||
+      url.pathname.startsWith("/ui/") ||
+      url.pathname.startsWith("/api/console")
+    ) {
+      if (!env.DB || !env.ARCHIVE) {
+        return json({ ok: false, error: "DB/ARCHIVE binding missing" }, 503);
+      }
+      const consoleRes = await handleConsole(request, env);
+      if (consoleRes) return consoleRes;
     }
 
     let config;
