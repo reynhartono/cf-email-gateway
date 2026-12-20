@@ -77,7 +77,7 @@ export async function handleInbound(env, message, config, hooks = {}) {
     envelopeFrom,
     envelopeTo: redactReplyTokenAddressForLog(envelopeTo),
     domain,
-    subject: subjectHdr?.slice(0, 80),
+    subject: [...subjectHdr].slice(0, 80).join(""),
     rawSize: rawBytes.byteLength,
   });
 

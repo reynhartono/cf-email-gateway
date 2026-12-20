@@ -102,6 +102,8 @@ export function getAllHeaders(rawText, name) {
  * Storage/display only — never use for wire headers (outbound MIME keeps
  * the original encoded form). Whitespace between adjacent encoded-words
  * is dropped (RFC 2047 §6.2). Fail-open: undecodable words stay verbatim.
+ * Invalid byte sequences decode lossily (U+FFFD) and unknown charset
+ * labels fall back to UTF-8 — storage-only mojibake, never an exception.
  * @param {string} s
  */
 export function decodeMimeWords(s) {
@@ -125,8 +127,10 @@ export function decodeMimeWords(s) {
         return m;
       }
     })
-    // Defense-in-depth: decoded CR/LF/NUL must never land in stored values.
-    .replace(/[\r\n\x00]/g, "");
+    // Defense-in-depth: decoded C0/C1 controls, DEL, line separators, and
+    // bidi controls must never land in stored values (display/log safety).
+    // Tab is preserved; other controls are dropped.
+    .replace(/[\u0000-\u0008\u000A-\u001F\u007F-\u009F\u2028\u2029\u202A-\u202E\u2066-\u2069\uFEFF]/g, "");
 }
 
 function decodeHeaderBytes(bytes, charset) {
