@@ -101,7 +101,7 @@ CLOUDFLARE_API_TOKEN=… CLOUDFLARE_ACCOUNT_ID=… D1_DATABASE_ID=<uuid> \
   node scripts/backfill-decoded-headers.mjs --apply
 ```
 
-Re-derives `subject` / `mime_from` from the R2 raw object and stamps `subject_decoded_at`; rows without an archive object get a subject-only decode from the stored value. Idempotent and resumable — re-runs only select rows where `subject_decoded_at IS NULL`.
+Re-derives `subject` / `mime_from` from the R2 raw object and stamps `subject_decoded_at`; rows with no `r2_key` get a subject-only decode from the stored value, while rows whose object is missing are reported as errors and left for a re-run. The token needs account-level D1 read/edit and R2 object-read permissions. Transient API errors (429/5xx) surface as per-row errors — re-running resumes where it stopped, since only `subject_decoded_at IS NULL` rows are ever selected.
 
 ---
 
