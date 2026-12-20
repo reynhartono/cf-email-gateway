@@ -92,6 +92,8 @@ npx wrangler d1 migrations apply cf-email-gateway --remote
 # npx wrangler d1 migrations apply cf-email-gateway --local
 ```
 
+**Upgrading an existing deployment:** apply migrations *before* deploying new code — newer code references newer columns (e.g. migration `0004` adds `mime_from` / `subject_decoded_at`; inserts fail closed until it is applied, and Cloudflare retries only within its retry window, so do not leave the gap open).
+
 ---
 
 ## 5. Routing config

@@ -98,6 +98,65 @@ export function getAllHeaders(rawText, name) {
 }
 
 /**
+ * Decode RFC 2047 encoded-words (`=?charset?B|Q?...?=`) in a header value.
+ * Storage/display only — never use for wire headers (outbound MIME keeps
+ * the original encoded form). Whitespace between adjacent encoded-words
+ * is dropped (RFC 2047 §6.2). Fail-open: undecodable words stay verbatim.
+ * Invalid byte sequences decode lossily (U+FFFD) and unknown charset
+ * labels fall back to UTF-8 — storage-only mojibake, never an exception.
+ * @param {string} s
+ */
+export function decodeMimeWords(s) {
+  if (!s) return "";
+  const joined = String(s).replace(
+    /(=\?[^?\s]+\?[BbQq]\?[^?]*\?=)[ \t]+(?==\?)/g,
+    "$1",
+  );
+  return joined
+    .replace(/=\?([^?]+)\?([bqBQ])\?([^?]*)\?=/g, (m, charset, enc, data) => {
+      try {
+        if (enc.toLowerCase() === "b") {
+          const bytes = Uint8Array.from(
+            atob(data.replace(/\s+/g, "")),
+            (c) => c.charCodeAt(0),
+          );
+          return decodeHeaderBytes(bytes, charset);
+        }
+        return decodeQEncodedWord(data, charset);
+      } catch {
+        return m;
+      }
+    })
+    // Defense-in-depth: decoded C0/C1 controls, DEL, line separators, and
+    // bidi controls must never land in stored values (display/log safety).
+    // Tab is preserved; other controls are dropped.
+    .replace(/[\u0000-\u0008\u000A-\u001F\u007F-\u009F\u2028\u2029\u202A-\u202E\u2066-\u2069\uFEFF]/g, "");
+}
+
+function decodeHeaderBytes(bytes, charset) {
+  try {
+    return new TextDecoder(charset || "utf-8", { fatal: false }).decode(bytes);
+  } catch {
+    return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+  }
+}
+
+function decodeQEncodedWord(data, charset) {
+  const q = data.replace(/_/g, " ");
+  const bytes = [];
+  for (let i = 0; i < q.length; i++) {
+    const hex = q[i] === "=" ? q.slice(i + 1, i + 3) : "";
+    if (hex && /^[0-9A-Fa-f]{2}$/.test(hex)) {
+      bytes.push(parseInt(hex, 16));
+      i += 2;
+    } else {
+      bytes.push(q.charCodeAt(i) & 0xff);
+    }
+  }
+  return decodeHeaderBytes(Uint8Array.from(bytes), charset);
+}
+
+/**
  * Split envelope To into local-part + domain (lowercased). Invalid → empty parts.
  * @param {string} toLower
  * @returns {{ local: string, domain: string }}

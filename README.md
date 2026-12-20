@@ -131,6 +131,8 @@ npm install && npm test
 7. Email Routing catch-all → Worker **`cf-email-gateway`**
 8. Smoke: `GET /health` must show `"routing_ok":true`, then authenticated smtp-selftest / compose, then a real inbound
 
+**Upgrading?** Run step 3 (`migrations apply --remote`) *before* `wrangler deploy` — current code requires the migration `0004` columns; deploying first makes ingest fail closed until migrated (see `docs/18-installation.md`).
+
 **Secret changes require a redeploy.** Missing `ROUTING_YAML` fails closed (email error / HTTP 503); `/health` stays up with `routing_ok:false`.
 
 ```bash

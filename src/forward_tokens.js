@@ -1,5 +1,5 @@
 import { recipientDomain } from "./config.js";
-import { getHeader, randomId } from "./util.js";
+import { decodeMimeWords, getHeader, randomId } from "./util.js";
 import * as db from "./db.js";
 import {
   extractExternalParticipants,
@@ -83,7 +83,7 @@ export async function mintForwardReplyToken(env, config, { inboundId, envelopeTo
     our_mailbox: ourMailbox,
     created_at: Date.now(),
     multiparty,
-    subject: getHeader(rawText, "subject") || "",
+    subject: decodeMimeWords(getHeader(rawText, "subject") || ""),
   });
   await db.insertReplyParticipant(env.DB, {
     id: randomId(),
