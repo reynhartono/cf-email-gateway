@@ -63,14 +63,14 @@ export function parseArgs(argv) {
   const args = [...argv];
   const valueAfter = (flag) => {
     const v = args.shift();
-    if (v == null || v === "" || v.startsWith("--")) {
+    if (v == null || v === "" || v.startsWith("-")) {
       throw new Error(`${flag} requires a value`);
     }
     return v;
   };
-  const intAfter = (flag) => {
+  const intAfter = (flag, max) => {
     const raw = valueAfter(flag);
-    if (!/^\d+$/.test(raw) || Number(raw) <= 0) {
+    if (!/^\d+$/.test(raw) || Number(raw) <= 0 || Number(raw) > max) {
       throw new Error(`${flag} requires a positive integer`);
     }
     return Number(raw);
@@ -91,13 +91,13 @@ export function parseArgs(argv) {
         opts.bucket = valueAfter(arg);
         break;
       case "--batch-size":
-        opts.batchSize = intAfter(arg);
+        opts.batchSize = intAfter(arg, 10000);
         break;
       case "--concurrency":
-        opts.concurrency = intAfter(arg);
+        opts.concurrency = intAfter(arg, 256);
         break;
       case "--limit":
-        opts.limit = intAfter(arg);
+        opts.limit = intAfter(arg, 10000000);
         break;
       case "--help":
       case "-h":
@@ -249,8 +249,8 @@ export async function runBackfill({
                 summary.planned += 1;
                 if (plan.source === "stored") summary.unarchived += 1;
               } else {
-                // Guard defeated: a concurrent writer stamped this row
-                // first. Data is correct; just don't claim the write.
+                // changes==0 (or meta absent on an unexpected response
+                // shape): under-claim as raced, never over-claim a write.
                 summary.raced += 1;
               }
             } else {
@@ -276,7 +276,8 @@ export async function runBackfill({
     afterId = last.id;
     log(
       `selected=${summary.selected} planned=${summary.planned} ` +
-        `updated=${summary.updated} unarchived=${summary.unarchived} ` +
+        `updated=${summary.updated} raced=${summary.raced} ` +
+        `unarchived=${summary.unarchived} ` +
         `errors=${summary.errorCount}`,
     );
     if (rows.length < want) break;
@@ -357,8 +358,8 @@ export async function main(argv) {
   for (const err of summary.errors.slice(0, 20)) {
     console.error(`  error id=${err.id}: ${err.error}`);
   }
-  if (summary.errors.length > 20) {
-    console.error(`  ... and ${summary.errors.length - 20} more errors`);
+  if (summary.errorCount > 20) {
+    console.error(`  ... and ${summary.errorCount - 20} more errors`);
   }
   return summary.errorCount ? 1 : 0;
 }
