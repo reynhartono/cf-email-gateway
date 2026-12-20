@@ -14,11 +14,12 @@ export async function insertInbound(db, row) {
     .prepare(
       `INSERT INTO inbound_messages (
         id, dedupe_key, received_at, updated_at,
-        envelope_from, envelope_to, mime_from, recipient_domain,
+        envelope_from, envelope_to, mime_from, headers_decoded,
+        recipient_domain,
         subject, message_id, raw_sha256,
         archive_enabled, r2_key, raw_size, archived_at,
         rule_id, status, last_error
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .bind(
       row.id,
@@ -28,6 +29,7 @@ export async function insertInbound(db, row) {
       row.envelope_from,
       row.envelope_to,
       row.mime_from ?? null,
+      row.headers_decoded ? 1 : 0,
       row.recipient_domain,
       row.subject,
       row.message_id,

@@ -120,6 +120,7 @@ export async function handleSendProxy(env, message, config, hooks, ctx) {
       envelope_to: envelopeTo,
       // Storage copies decoded; `subject` above stays raw for the wire.
       mime_from: decodeMimeWords(getHeader(rawText, "from") || "") || null,
+      headers_decoded: 1,
       recipient_domain: domain,
       subject: decodeMimeWords(subject),
       message_id: messageId,

@@ -114,6 +114,8 @@ export async function handleInbound(env, message, config, hooks = {}) {
       envelope_from: envelopeFrom,
       envelope_to: envelopeTo,
       mime_from: mimeFromHdr || null,
+      // Decoder ran at store (even on fail-open no-op): never re-decode.
+      headers_decoded: 1,
       recipient_domain: domain,
       subject: subjectHdr,
       message_id: messageId,
