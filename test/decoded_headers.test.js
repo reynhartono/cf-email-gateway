@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
 import { normalizeConfig } from "../src/config.js";
+import * as db from "../src/db.js";
 import { handleInbound } from "../src/pipeline.js";
 import { decodeMimeWords } from "../src/util.js";
 import { createMemoryDb, fakeMessage } from "./memory-db.js";
@@ -38,6 +39,17 @@ describe("decodeMimeWords", () => {
   it("strips decoded CR/LF/NUL control chars", () => {
     assert.equal(decodeMimeWords("=?UTF-8?Q?Bad=0D=0AGood?="), "BadGood");
     assert.equal(decodeMimeWords("=?UTF-8?Q?Bad=00Good?="), "BadGood");
+  });
+
+  it("strips ESC and bidi controls, preserves tab", () => {
+    assert.equal(decodeMimeWords("=?UTF-8?Q?Bad=1BGood?="), "BadGood");
+    // U+202E RIGHT-TO-LEFT OVERRIDE (E2 80 AE) decodes then strips to "".
+    assert.equal(decodeMimeWords("=?UTF-8?B?4oCt?="), "");
+    assert.equal(decodeMimeWords("=?UTF-8?Q?Bad=09Tab?="), "Bad\tTab");
+  });
+
+  it("honors non-UTF-8 charsets", () => {
+    assert.equal(decodeMimeWords("=?ISO-8859-1?Q?caf=E9?="), "café");
   });
 });
 
@@ -159,5 +171,99 @@ describe("decoded headers at ingest", () => {
     assert.equal(row.subject, "Your receipt is ready");
     assert.equal(row.mime_from, "Example Bank <me@gmail.com>");
     assert.equal(row.subject_decoded_at, row.received_at);
+  });
+
+  it("reply-hop: wire Subject stays encoded, stored row is decoded", async () => {
+    const DB = createMemoryDb();
+    const config = normalizeConfig({
+      version: 1,
+      default_inbox: "me@gmail.com",
+      archive: { enabled: false },
+      token_auth: { authorized_from: ["me@gmail.com"] },
+      reply_tokens: { enabled: true },
+      defaults: { send_as: { enabled: false } },
+      domains: { "example.com": { send_as: { enabled: true } } },
+    });
+    const env = { DB, ARCHIVE: {} };
+
+    // Mint: a normal inbound creates the reply route for shops@example.com.
+    const mintMsg = fakeMessage({
+      from: "alice@a.com",
+      to: "shops@example.com",
+      raw:
+        "From: Alice <alice@a.com>\r\nTo: shops@example.com\r\nSubject: Order\r\n" +
+        "Message-ID: <decoded-hop-mint@example.com>\r\n\r\nHello",
+    });
+    const mint = await handleInbound(env, mintMsg, config, {
+      deliver: async () => ({ ok: true }),
+    });
+    assert.equal(mint.status, "completed");
+    const token = [...DB._replyRoutes.keys()][0];
+    assert.ok(token);
+
+    const hopRaw =
+      "From: me@gmail.com\r\n" +
+      `To: r+${token}@example.com\r\n` +
+      "Subject: =?UTF-8?B?WW91ciByZWNlaXB0IGlzIHJlYWR5?=\r\n" +
+      "Message-ID: <decoded-hop@example.com>\r\n" +
+      "Authentication-Results: mx.cloudflare.net; dkim=pass header.d=gmail.com; spf=pass\r\n" +
+      "\r\n" +
+      "Reply body";
+    const msg = fakeMessage({
+      from: "me@gmail.com",
+      to: `r+${token}@example.com`,
+      raw: hopRaw,
+    });
+    let sent = null;
+    const res = await handleInbound(env, msg, config, {
+      smtpSend: async (_env, req) => {
+        sent = req;
+        return { ok: true, providerMessageId: "eid" };
+      },
+    });
+    assert.equal(res.status, "reply_token_completed");
+
+    // Wire: original encoded-word Subject header preserved verbatim.
+    const mime =
+      sent.mimeText ||
+      Buffer.from(sent.rawMimeBase64, "base64").toString("utf8");
+    assert.match(mime, /Subject: =\?UTF-8\?B\?WW91ciByZWNlaXB0IGlzIHJlYWR5\?=/);
+
+    // Storage: decoded subject + MIME From on the hop inbound row.
+    // (Pipeline insert-first creates the row; the handler's own insert is
+    // skipped on the dedupe hit, so rule_id stays null here.)
+    const row = [...DB._inbound.values()].find(
+      (r) => r.message_id === "<decoded-hop@example.com>",
+    );
+    assert.equal(row.subject, "Your receipt is ready");
+    assert.equal(row.mime_from, "me@gmail.com");
+    assert.equal(row.subject_decoded_at, row.received_at);
+  });
+
+  it("db insert binds omitted mime_from/subject_decoded_at as null", async () => {
+    const DB = createMemoryDb();
+    await db.insertInbound(DB, {
+      id: "bind-default-1",
+      dedupe_key: "bind-default",
+      received_at: 1,
+      updated_at: 1,
+      envelope_from: "a@example.com",
+      envelope_to: "b@example.com",
+      // mime_from + subject_decoded_at omitted on purpose.
+      recipient_domain: "example.com",
+      subject: "raw",
+      message_id: "<bind-default@example.com>",
+      raw_sha256: "0".repeat(64),
+      archive_enabled: 0,
+      r2_key: null,
+      raw_size: 1,
+      archived_at: null,
+      rule_id: null,
+      status: "pending_deliveries",
+      last_error: null,
+    });
+    const row = DB._inbound.get("bind-default");
+    assert.equal(row.mime_from, null);
+    assert.equal(row.subject_decoded_at, null);
   });
 });
