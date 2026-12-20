@@ -14,7 +14,7 @@ export async function insertInbound(db, row) {
     .prepare(
       `INSERT INTO inbound_messages (
         id, dedupe_key, received_at, updated_at,
-        envelope_from, envelope_to, mime_from, headers_decoded,
+        envelope_from, envelope_to, mime_from, subject_decoded_at,
         recipient_domain,
         subject, message_id, raw_sha256,
         archive_enabled, r2_key, raw_size, archived_at,
@@ -29,9 +29,9 @@ export async function insertInbound(db, row) {
       row.envelope_from,
       row.envelope_to,
       row.mime_from ?? null,
-      // Omitted flag binds 0 (unprocessed): safe default — readers
-      // decode-on-read. Decoded-value writers must pass 1 explicitly.
-      row.headers_decoded ? 1 : 0,
+      // Omitted timestamp binds NULL (unprocessed): readers decode-on-read.
+      // Decoded-value writers must set subject_decoded_at explicitly.
+      row.subject_decoded_at ?? null,
       row.recipient_domain,
       row.subject,
       row.message_id,

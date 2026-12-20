@@ -83,7 +83,7 @@ describe("decoded headers at ingest", () => {
     assert.equal(row.subject, "Your receipt is ready");
     assert.equal(row.mime_from, "Example Bank <alerts@example.com>");
     assert.equal(row.envelope_from, "bounce-123@subscribe.example.net");
-    assert.equal(row.headers_decoded, 1);
+    assert.equal(typeof row.subject_decoded_at, "number");
 
     // Reply-route subject is the storage copy too — decoded.
     const route = [...DB._replyRoutes.values()][0];
@@ -114,7 +114,7 @@ describe("decoded headers at ingest", () => {
     const row = [...DB._inbound.values()][0];
     assert.equal(row.subject, "Plain hello");
     assert.equal(row.mime_from, null);
-    assert.equal(row.headers_decoded, 1);
+    assert.equal(typeof row.subject_decoded_at, "number");
   });
 
   it("send-proxy: wire Subject stays encoded, stored row is decoded", async () => {
@@ -158,6 +158,6 @@ describe("decoded headers at ingest", () => {
     const row = [...DB._inbound.values()][0];
     assert.equal(row.subject, "Your receipt is ready");
     assert.equal(row.mime_from, "Example Bank <me@gmail.com>");
-    assert.equal(row.headers_decoded, 1);
+    assert.equal(typeof row.subject_decoded_at, "number");
   });
 });
