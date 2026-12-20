@@ -203,6 +203,10 @@ describe("parseArgs", () => {
     assert.throws(() => parseArgs(["--limit", ""]), /requires a value/);
     assert.throws(() => parseArgs(["--limit", "5abc"]), /positive integer/);
     assert.throws(() => parseArgs(["--limit", "3.9"]), /positive integer/);
+    assert.throws(() => parseArgs(["--bucket", "-h"]), /requires a value/);
+    assert.throws(() => parseArgs(["--concurrency", "257"]), /positive integer/);
+    assert.throws(() => parseArgs(["--batch-size", "10001"]), /positive integer/);
+    assert.throws(() => parseArgs(["--limit", "10000001"]), /positive integer/);
   });
 
   it("env bucket fallback applies only without --bucket", () => {
@@ -397,6 +401,40 @@ describe("runBackfill", () => {
     );
     assert.equal(d1req.method, "POST");
     assert.equal(d1req.auth, "Bearer test-token");
+  });
+
+  it("propagates a fatal SELECT failure (main maps it to exit 1)", async () => {
+    const { fetchFn } = makeFixture();
+    const failing = async (url, init) => {
+      if (String(url).includes("/d1/database/")) {
+        return {
+          ok: false,
+          status: 403,
+          json: async () => ({
+            success: false,
+            errors: [{ message: "forbidden" }],
+          }),
+        };
+      }
+      return fetchFn(url, init);
+    };
+    await assert.rejects(runBackfill(runOpts(failing)), /forbidden/);
+  });
+
+  it("caps stored error detail at 100 while errorCount stays exact", async () => {
+    const rows = Array.from({ length: 105 }, (_, i) => ({
+      id: `err-${i}`,
+      received_at: 1000 + i,
+      r2_key: `raw/dt=2026-01-01/domain=example.com/id=err-${i}.eml`,
+      subject: ENCODED_SUBJECT,
+      mime_from: null,
+      subject_decoded_at: null,
+    }));
+    const { fetchFn } = fakeCloud({ rows, objects: new Map() });
+    const summary = await runBackfill(runOpts(fetchFn, { batchSize: 1000 }));
+    assert.equal(summary.selected, 105);
+    assert.equal(summary.errorCount, 105);
+    assert.equal(summary.errors.length, 100);
   });
 
   it("main returns 2 without network when config is missing", async () => {
