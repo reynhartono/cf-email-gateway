@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  main,
   parseArgs,
   planBackfillRow,
   runBackfill,
@@ -16,12 +17,25 @@ function jsonOk(payload) {
 }
 
 /** Stateful fake Cloudflare REST API: D1 query endpoint + R2 object GETs. */
-function fakeCloud({ rows, objects }) {
-  const state = { rows: rows.map((r) => ({ ...r })), updates: [] };
+function fakeCloud({ rows, objects, onObjectGet, failUpdateFor }) {
+  const state = {
+    rows: rows.map((r) => ({ ...r })),
+    updates: [],
+    requests: [],
+  };
   const fetchFn = async (url, init = {}) => {
     const u = String(url);
+    state.requests.push({
+      url: u,
+      method: init.method || "GET",
+      auth: init.headers?.Authorization || "",
+    });
     if (u.includes("/r2/buckets/")) {
-      const key = decodeURIComponent(u.split("/objects/")[1]);
+      // Mirror the real API tail handling: split on literal "/", decode
+      // each segment (a whole-key %2F tail would not match a real key).
+      const tail = u.split("/objects/")[1];
+      const key = tail.split("/").map(decodeURIComponent).join("/");
+      if (onObjectGet) onObjectGet(key, state);
       if (objects.has(key)) {
         return { ok: true, status: 200, text: async () => objects.get(key) };
       }
@@ -52,15 +66,31 @@ function fakeCloud({ rows, objects }) {
         return jsonOk({ success: true, result: [{ results }] });
       }
       if (sql.startsWith("UPDATE")) {
-        const [subject, mime_from, ts, id] = params;
+        const [subject, mime_from, ts, updated_at, id] = params;
+        if (failUpdateFor && failUpdateFor.has(id)) {
+          return {
+            ok: false,
+            status: 500,
+            json: async () => ({
+              success: false,
+              errors: [{ message: "update boom" }],
+            }),
+          };
+        }
         const row = state.rows.find((r) => r.id === id);
+        let changes = 0;
         if (row && row.subject_decoded_at == null) {
           row.subject = subject;
           row.mime_from = mime_from;
           row.subject_decoded_at = ts;
+          row.updated_at = updated_at;
           state.updates.push(id);
+          changes = 1;
         }
-        return jsonOk({ success: true, result: [{ results: [] }] });
+        return jsonOk({
+          success: true,
+          result: [{ results: [], meta: { changes } }],
+        });
       }
     }
     throw new Error(`unexpected fetch: ${u}`);
@@ -68,13 +98,14 @@ function fakeCloud({ rows, objects }) {
   return { state, fetchFn };
 }
 
-function makeFixture() {
+function makeFixture(fakeOpts = {}) {
+  const row1Key = "raw/dt=2026-01-01/domain=example.com/id=row-1.eml";
   return fakeCloud({
     rows: [
       {
         id: "row-1",
         received_at: 100,
-        r2_key: "raw/1.eml",
+        r2_key: row1Key,
         subject: ENCODED_SUBJECT,
         mime_from: null,
         subject_decoded_at: null,
@@ -88,9 +119,18 @@ function makeFixture() {
         subject_decoded_at: null,
       },
       {
+        // Same received_at as row-2: exercises the keyset tie-break.
+        id: "row-2t",
+        received_at: 200,
+        r2_key: null,
+        subject: "=?UTF-8?Q?Tie_Row?=",
+        mime_from: null,
+        subject_decoded_at: null,
+      },
+      {
         id: "row-3",
         received_at: 300,
-        r2_key: "raw/missing.eml",
+        r2_key: "raw/dt=2026-01-01/domain=example.com/id=missing.eml",
         subject: ENCODED_SUBJECT,
         mime_from: null,
         subject_decoded_at: null,
@@ -98,7 +138,7 @@ function makeFixture() {
       {
         id: "row-4",
         received_at: 400,
-        r2_key: "raw/1.eml",
+        r2_key: row1Key,
         subject: "Already processed",
         mime_from: "Example Bank <alerts@example.com>",
         subject_decoded_at: 999,
@@ -106,11 +146,12 @@ function makeFixture() {
     ],
     objects: new Map([
       [
-        "raw/1.eml",
+        row1Key,
         "From: =?UTF-8?B?RXhhbXBsZSBCYW5r?= <alerts@example.com>\r\n" +
           `Subject: ${ENCODED_SUBJECT}\r\n\r\nBody`,
       ],
     ]),
+    ...fakeOpts,
   });
 }
 
@@ -155,6 +196,13 @@ describe("parseArgs", () => {
     assert.throws(() => parseArgs(["--nope"]), /unknown argument/);
     assert.throws(() => parseArgs(["--limit", "0"]), /positive integer/);
     assert.throws(() => parseArgs(["--limit"]), /requires a value/);
+  });
+
+  it("rejects flag-like values, empty values, and partial integers", () => {
+    assert.throws(() => parseArgs(["--bucket", "--apply"]), /requires a value/);
+    assert.throws(() => parseArgs(["--limit", ""]), /requires a value/);
+    assert.throws(() => parseArgs(["--limit", "5abc"]), /positive integer/);
+    assert.throws(() => parseArgs(["--limit", "3.9"]), /positive integer/);
   });
 
   it("env bucket fallback applies only without --bucket", () => {
@@ -202,40 +250,69 @@ describe("planBackfillRow", () => {
       source: "stored",
     });
   });
+
+  it("falls back to stored subject when raw message has no Subject header", () => {
+    const plan = planBackfillRow(
+      { id: "row-x", subject: ENCODED_SUBJECT, r2_key: "raw/x.eml" },
+      "From: alerts@example.com\r\n\r\nBody",
+    );
+    assert.equal(plan.subject, DECODED_SUBJECT);
+    assert.equal(plan.mime_from, "alerts@example.com");
+    assert.equal(plan.source, "r2");
+  });
 });
 
 describe("runBackfill", () => {
   it("dry-run plans everything and writes nothing", async () => {
     const { state, fetchFn } = makeFixture();
     const summary = await runBackfill(runOpts(fetchFn));
-    assert.equal(summary.selected, 3);
-    assert.equal(summary.planned, 2);
+    assert.equal(summary.selected, 4);
+    assert.equal(summary.planned, 3);
     assert.equal(summary.updated, 0);
-    assert.equal(summary.unarchived, 1);
+    assert.equal(summary.unarchived, 2);
     assert.equal(summary.errors.length, 1);
+    assert.equal(summary.errorCount, 1);
     assert.equal(summary.errors[0].id, "row-3");
     assert.deepEqual(state.updates, []);
-    assert.ok(state.rows.every((r) => r.subject === ENCODED_SUBJECT || r.id === "row-2" || r.id === "row-4"));
+    assert.equal(
+      state.rows.find((r) => r.id === "row-1").subject,
+      ENCODED_SUBJECT,
+    );
+    assert.equal(
+      state.rows.find((r) => r.id === "row-2").subject,
+      "=?UTF-8?Q?Plain_Stored_Subject?=",
+    );
+    assert.equal(
+      state.rows.find((r) => r.id === "row-2t").subject,
+      "=?UTF-8?Q?Tie_Row?=",
+    );
     assert.equal(state.rows.find((r) => r.id === "row-1").subject_decoded_at, null);
   });
 
   it("--apply updates R2-backed and stored-only rows, leaves failures untouched", async () => {
     const { state, fetchFn } = makeFixture();
     const summary = await runBackfill(runOpts(fetchFn, { apply: true }));
-    assert.equal(summary.selected, 3);
-    assert.equal(summary.updated, 2);
+    assert.equal(summary.selected, 4);
+    assert.equal(summary.updated, 3);
+    assert.equal(summary.raced, 0);
     assert.equal(summary.errors.length, 1);
-    assert.deepEqual([...state.updates].sort(), ["row-1", "row-2"]);
+    assert.deepEqual([...state.updates].sort(), ["row-1", "row-2", "row-2t"]);
 
     const r1 = state.rows.find((r) => r.id === "row-1");
     assert.equal(r1.subject, DECODED_SUBJECT);
     assert.equal(r1.mime_from, "Example Bank <alerts@example.com>");
     assert.equal(r1.subject_decoded_at, NOW);
+    assert.equal(r1.updated_at, NOW);
 
     const r2 = state.rows.find((r) => r.id === "row-2");
     assert.equal(r2.subject, "Plain Stored Subject");
     assert.equal(r2.mime_from, null);
     assert.equal(r2.subject_decoded_at, NOW);
+
+    const r2t = state.rows.find((r) => r.id === "row-2t");
+    assert.equal(r2t.subject, "Tie Row");
+    assert.equal(r2t.mime_from, null);
+    assert.equal(r2t.subject_decoded_at, NOW);
 
     const r3 = state.rows.find((r) => r.id === "row-3");
     assert.equal(r3.subject, ENCODED_SUBJECT);
@@ -255,7 +332,7 @@ describe("runBackfill", () => {
     assert.equal(again.updated, 0);
     assert.equal(again.errors.length, 1);
     assert.equal(again.errors[0].id, "row-3");
-    assert.deepEqual([...state.updates].sort(), ["row-1", "row-2"]);
+    assert.deepEqual([...state.updates].sort(), ["row-1", "row-2", "row-2t"]);
   });
 
   it("honors --limit", async () => {
@@ -265,5 +342,71 @@ describe("runBackfill", () => {
     );
     assert.equal(summary.selected, 1);
     assert.deepEqual(state.updates, ["row-1"]);
+  });
+
+  it("does not claim updates a concurrent writer already stamped", async () => {
+    const { state, fetchFn } = makeFixture({
+      onObjectGet: (key, st) => {
+        // Concurrent writer stamps row-1 between SELECT and UPDATE.
+        const row = st.rows.find((r) => r.id === "row-1");
+        if (row && row.subject_decoded_at == null) {
+          row.subject = "Concurrent Subject";
+          row.subject_decoded_at = 111;
+        }
+      },
+    });
+    const summary = await runBackfill(runOpts(fetchFn, { apply: true }));
+    assert.equal(summary.raced, 1);
+    assert.equal(summary.updated, 2);
+    assert.equal(summary.planned, 2);
+    const r1 = state.rows.find((r) => r.id === "row-1");
+    assert.equal(r1.subject, "Concurrent Subject");
+    assert.equal(r1.subject_decoded_at, 111);
+  });
+
+  it("counts a failed UPDATE as an error only, row stays retryable", async () => {
+    const { state, fetchFn } = makeFixture({
+      failUpdateFor: new Set(["row-2"]),
+    });
+    const summary = await runBackfill(runOpts(fetchFn, { apply: true }));
+    assert.equal(summary.updated, 2);
+    assert.equal(summary.planned, 2);
+    assert.equal(summary.errorCount, 2);
+    assert.ok(
+      summary.errors.some(
+        (e) => e.id === "row-2" && /update boom/.test(e.error),
+      ),
+    );
+    assert.equal(state.rows.find((r) => r.id === "row-2").subject_decoded_at, null);
+  });
+
+  it("uses segment-wise R2 key encoding and bearer auth on both APIs", async () => {
+    const { state, fetchFn } = makeFixture();
+    await runBackfill(runOpts(fetchFn, { apply: true }));
+    const r2req = state.requests.find((r) => r.url.includes("/r2/buckets/"));
+    assert.ok(
+      r2req.url.includes(
+        "/r2/buckets/cf-email-gateway/objects/raw/dt%3D2026-01-01/" +
+          "domain%3Dexample.com/id%3Drow-1.eml",
+      ),
+      r2req.url,
+    );
+    assert.equal(r2req.auth, "Bearer test-token");
+    const d1req = state.requests.find((r) =>
+      r.url.includes("/d1/database/db/query"),
+    );
+    assert.equal(d1req.method, "POST");
+    assert.equal(d1req.auth, "Bearer test-token");
+  });
+
+  it("main returns 2 without network when config is missing", async () => {
+    const saved = process.env.CLOUDFLARE_API_TOKEN;
+    delete process.env.CLOUDFLARE_API_TOKEN;
+    try {
+      const code = await main(["--account", "acc", "--database", "db"]);
+      assert.equal(code, 2);
+    } finally {
+      if (saved != null) process.env.CLOUDFLARE_API_TOKEN = saved;
+    }
   });
 });
