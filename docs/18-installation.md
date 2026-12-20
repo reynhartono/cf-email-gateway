@@ -94,6 +94,15 @@ npx wrangler d1 migrations apply cf-email-gateway --remote
 
 **Upgrading an existing deployment:** apply migrations *before* deploying new code — newer code references newer columns (e.g. migration `0004` adds `mime_from` / `subject_decoded_at`; inserts fail closed until it is applied, and Cloudflare retries only within its retry window, so do not leave the gap open).
 
+Optional legacy backfill (rows predating decoded storage; dry-run unless `--apply`):
+
+```bash
+CLOUDFLARE_API_TOKEN=… CLOUDFLARE_ACCOUNT_ID=… D1_DATABASE_ID=<uuid> \
+  node scripts/backfill-decoded-headers.mjs --apply
+```
+
+Re-derives `subject` / `mime_from` from the R2 raw object and stamps `subject_decoded_at`; rows with no `r2_key` get a subject-only decode from the stored value, while rows whose object is missing are reported as errors and left for a re-run. The token needs account-level D1 read/edit and R2 object-read permissions. Apply migration `0004` before running it. Transient API errors (429/5xx) on row fetches/updates surface as per-row errors, and on the batch select abort the run — either way, re-running resumes where it stopped, since only `subject_decoded_at IS NULL` rows are ever selected.
+
 ---
 
 ## 5. Routing config
