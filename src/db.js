@@ -29,6 +29,8 @@ export async function insertInbound(db, row) {
       row.envelope_from,
       row.envelope_to,
       row.mime_from ?? null,
+      // Omitted flag binds 0 (unprocessed): safe default — readers
+      // decode-on-read. Decoded-value writers must pass 1 explicitly.
       row.headers_decoded ? 1 : 0,
       row.recipient_domain,
       row.subject,
