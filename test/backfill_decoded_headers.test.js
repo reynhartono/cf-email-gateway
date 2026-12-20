@@ -156,6 +156,23 @@ describe("parseArgs", () => {
     assert.throws(() => parseArgs(["--limit", "0"]), /positive integer/);
     assert.throws(() => parseArgs(["--limit"]), /requires a value/);
   });
+
+  it("env bucket fallback applies only without --bucket", () => {
+    const saved = process.env.R2_ARCHIVE_BUCKET;
+    try {
+      process.env.R2_ARCHIVE_BUCKET = "env-bucket";
+      assert.equal(parseArgs([]).bucket, "env-bucket");
+      assert.equal(parseArgs(["--bucket", "flag-bucket"]).bucket, "flag-bucket");
+      // Explicit flag wins even when it equals the built-in default name.
+      assert.equal(
+        parseArgs(["--bucket", "cf-email-gateway"]).bucket,
+        "cf-email-gateway",
+      );
+    } finally {
+      if (saved == null) delete process.env.R2_ARCHIVE_BUCKET;
+      else process.env.R2_ARCHIVE_BUCKET = saved;
+    }
+  });
 });
 
 describe("planBackfillRow", () => {

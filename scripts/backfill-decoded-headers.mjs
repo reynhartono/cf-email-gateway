@@ -54,7 +54,12 @@ const DEFAULTS = {
  * Throws on unknown flags / bad values.
  */
 export function parseArgs(argv) {
-  const opts = { ...DEFAULTS, accountId: "", databaseId: "" };
+  const opts = {
+    ...DEFAULTS,
+    bucket: process.env.R2_ARCHIVE_BUCKET || DEFAULTS.bucket,
+    accountId: "",
+    databaseId: "",
+  };
   const args = [...argv];
   const valueAfter = (flag) => {
     const v = args.shift();
@@ -102,10 +107,6 @@ export function parseArgs(argv) {
   }
   opts.accountId = opts.accountId || process.env.CLOUDFLARE_ACCOUNT_ID || "";
   opts.databaseId = opts.databaseId || process.env.D1_DATABASE_ID || "";
-  opts.bucket =
-    opts.bucket === DEFAULTS.bucket
-      ? process.env.R2_ARCHIVE_BUCKET || opts.bucket
-      : opts.bucket;
   return opts;
 }
 
