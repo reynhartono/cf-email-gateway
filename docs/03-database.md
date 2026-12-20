@@ -12,7 +12,9 @@ Only if archive used. Keys e.g. `raw/dt=YYYY-MM-DD/domain=<d>/id=<uuid>.eml`.
 |--------|--------|
 | `id` | PK UUID (surrogate) |
 | `dedupe_key` | UNIQUE (logical identity) |
-| envelopes, subject, message_id, raw_sha256 | |
+| envelopes, recipient_domain, message_id, raw_sha256 | |
+| `mime_from` | decoded MIME `From` header at ingest (display/search; often differs from `envelope_from`, e.g. bounce return-paths) |
+| `subject` | decoded Subject header at ingest (RFC 2047 encoded-words resolved; wire mail untouched) |
 | `archive_enabled`, `r2_key`, `archived_at` | |
 | `rule_id`, `status` | e.g. `pending_deliveries` \| `completed` \| `ingested_only` |
 | `last_error` | summary |

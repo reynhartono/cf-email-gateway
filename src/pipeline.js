@@ -19,6 +19,7 @@ import {
   replyTokensWanted,
 } from "./config.js";
 import {
+  decodeMimeWords,
   dedupeKeyHex,
   getHeader,
   randomId,
@@ -63,7 +64,10 @@ export async function handleInbound(env, message, config, hooks = {}) {
   const rawText = new TextDecoder("utf-8", { fatal: false }).decode(rawBytes);
   const rawSha = await sha256Hex(rawAb);
   const messageId = getHeader(rawText, "message-id") || "";
-  const subjectHdr = getHeader(rawText, "subject") || "";
+  // Decoded at store for display/search; the wire header stays untouched
+  // (cf_forward forwards the original message). Envelope From is separate.
+  const subjectHdr = decodeMimeWords(getHeader(rawText, "subject") || "");
+  const mimeFromHdr = decodeMimeWords(getHeader(rawText, "from") || "");
   const envelopeFrom = message.from || "";
   const envelopeTo = message.to || "";
   const domain = recipientDomain(envelopeTo);
@@ -109,6 +113,7 @@ export async function handleInbound(env, message, config, hooks = {}) {
       updated_at: now,
       envelope_from: envelopeFrom,
       envelope_to: envelopeTo,
+      mime_from: mimeFromHdr || null,
       recipient_domain: domain,
       subject: subjectHdr,
       message_id: messageId,

@@ -98,6 +98,61 @@ export function getAllHeaders(rawText, name) {
 }
 
 /**
+ * Decode RFC 2047 encoded-words (`=?charset?B|Q?...?=`) in a header value.
+ * Storage/display only — never use for wire headers (outbound MIME keeps
+ * the original encoded form). Whitespace between adjacent encoded-words
+ * is dropped (RFC 2047 §6.2). Fail-open: undecodable words stay verbatim.
+ * @param {string} s
+ */
+export function decodeMimeWords(s) {
+  if (!s) return "";
+  const joined = String(s).replace(
+    /(=\?[^?\s]+\?[BbQq]\?[^?]*\?=)[ \t]+(?==\?)/g,
+    "$1",
+  );
+  return joined
+    .replace(/=\?([^?]+)\?([bqBQ])\?([^?]*)\?=/g, (m, charset, enc, data) => {
+      try {
+        if (enc.toLowerCase() === "b") {
+          const bytes = Uint8Array.from(
+            atob(data.replace(/\s+/g, "")),
+            (c) => c.charCodeAt(0),
+          );
+          return decodeHeaderBytes(bytes, charset);
+        }
+        return decodeQEncodedWord(data, charset);
+      } catch {
+        return m;
+      }
+    })
+    // Defense-in-depth: decoded CR/LF/NUL must never land in stored values.
+    .replace(/[\r\n\x00]/g, "");
+}
+
+function decodeHeaderBytes(bytes, charset) {
+  try {
+    return new TextDecoder(charset || "utf-8", { fatal: false }).decode(bytes);
+  } catch {
+    return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+  }
+}
+
+function decodeQEncodedWord(data, charset) {
+  const q = data.replace(/_/g, " ");
+  const bytes = [];
+  for (let i = 0; i < q.length; i++) {
+    const hex = q[i] === "=" ? q.slice(i + 1, i + 3) : "";
+    if (hex && /^[0-9A-Fa-f]{2}$/.test(hex)) {
+      bytes.push(parseInt(hex, 16));
+      i += 2;
+    } else {
+      bytes.push(q.charCodeAt(i) & 0xff);
+    }
+  }
+  return decodeHeaderBytes(Uint8Array.from(bytes), charset);
+}
+
+/**
  * Split envelope To into local-part + domain (lowercased). Invalid → empty parts.
  * @param {string} toLower
  * @returns {{ local: string, domain: string }}

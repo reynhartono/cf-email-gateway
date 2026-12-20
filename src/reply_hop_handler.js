@@ -1,6 +1,6 @@
 import * as db from "./db.js";
 import { archiveEnabled, resolveSendAs } from "./config.js";
-import { dedupeKeyHex, randomId } from "./util.js";
+import { decodeMimeWords, dedupeKeyHex, getHeader, randomId } from "./util.js";
 import { putArchive } from "./archive.js";
 import { sendOutboundMime } from "./providers/send_outbound.js";
 import { pickFromDisplayName, resolveMailFrom } from "./mail_from.js";
@@ -184,8 +184,10 @@ export async function handleReplyHop(env, message, config, hooks, ctx) {
       updated_at: now,
       envelope_from: envelopeFrom,
       envelope_to: envelopeTo,
+      // Storage copies decoded; `subject` above stays raw for the wire.
+      mime_from: decodeMimeWords(getHeader(rawText, "from") || "") || null,
       recipient_domain: domain,
-      subject,
+      subject: decodeMimeWords(subject),
       message_id: messageId,
       raw_sha256: rawSha,
       archive_enabled: wantArchive ? 1 : 0,
